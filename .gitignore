@@ -71,3 +71,8 @@ bun.lockb
 .system_generated/
 scratch/
 tmp/
+
+.env
+.venv/
+__pycache__/
+.pytest_cache/

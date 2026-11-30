@@ -1,0 +1,31 @@
+# Environment variables
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+dist/
+build/
+*.egg-info/
+
+# PostgreSQL / Persistent data
+pgdata/
+n8n_data/
+*.sqlite3
+*.db
+
+# Logs & Audit
+*.log
+scratch/
+.system_generated/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

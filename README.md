@@ -331,6 +331,8 @@ Starts the production REST webhook receiver for Prometheus, Grafana, and Datadog
 python src/triage/webhook_service.py
 ```
 
+Run this from the repository root. The backend loads the root `.env`, and the frontend's Vite configuration reads that same file for `VITE_` settings.
+
 - **Health Check**: `GET http://localhost:8000/health`
 - **Alert Ingestion**: `POST http://localhost:8000/webhook/alerts`
 
