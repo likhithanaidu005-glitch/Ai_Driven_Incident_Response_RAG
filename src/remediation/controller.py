@@ -172,9 +172,10 @@ class RemediationController:
 
         cur.execute(
             """
-            SELECT incident_id::text, command, command_type, approval_status
-            FROM actions
-            WHERE id = %s;
+            SELECT a.incident_id::text, a.command, a.command_type, a.approval_status, a.approved_by, i.title, i.severity
+            FROM actions a
+            JOIN incidents i ON a.incident_id = i.id
+            WHERE a.id = %s;
             """,
             (action_id,),
         )
@@ -185,7 +186,7 @@ class RemediationController:
         if not row:
             raise ValueError(f"Action ID '{action_id}' not found.")
 
-        incident_id, command, cmd_type, status = row
+        incident_id, command, cmd_type, status, approved_by, inc_title, inc_severity = row
         if status != "approved":
             raise ValueError(f"Action '{action_id}' cannot be executed with status '{status}' (must be 'approved').")
 
@@ -224,30 +225,37 @@ class RemediationController:
             duration_ms=receipt.duration_ms,
         )
 
-        # Asynchronously broadcast state update to frontend WebSocket clients
+        # Send resolution HTML email on live execution
+        if not real_dry_run:
+            try:
+                from src.verification.email_notifier import EmailNotifier
+                EmailNotifier().send_resolution_report(
+                    incident_id=incident_id,
+                    title=inc_title or "Incident Remediated",
+                    severity=inc_severity or "High",
+                    verification_details=f"Approved command executed with exit code {receipt.exit_code} in {receipt.duration_ms}ms.",
+                    approved_by=approved_by or "Telegram Operator",
+                    command_output=f"$ {command}\n{receipt.stdout or receipt.stderr}",
+                )
+            except Exception as email_err:
+                print(f"[!] Resolution email dispatch warning: {email_err}")
+
+        # Thread-safe broadcast state update to frontend WebSocket clients
         try:
             from src.triage.events_ws import ws_manager
-            import asyncio
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(ws_manager.broadcast({
-                    "type": "INCIDENT_RESOLVED",
-                    "incident_id": incident_id,
-                    "action_id": action_id,
-                    "command": command,
-                    "exit_code": receipt.exit_code,
-                    "status": "resolved",
-                }))
-            except RuntimeError:
-                asyncio.run(ws_manager.broadcast({
-                    "type": "INCIDENT_RESOLVED",
-                    "incident_id": incident_id,
-                    "action_id": action_id,
-                    "command": command,
-                    "exit_code": receipt.exit_code,
-                    "status": "resolved",
-                }))
-        except Exception:
-            pass
+            ws_manager.broadcast_sync({
+                "event_type": "INCIDENT_RESOLVED",
+                "type": "INCIDENT_RESOLVED",
+                "incident_id": incident_id,
+                "action_id": action_id,
+                "command": command,
+                "exit_code": receipt.exit_code,
+                "stdout": receipt.stdout,
+                "duration_ms": receipt.duration_ms,
+                "approved_by": approved_by,
+                "status": "resolved",
+            })
+        except Exception as ws_err:
+            print(f"[!] WebSocket broadcast notice: {ws_err}")
 
         return receipt

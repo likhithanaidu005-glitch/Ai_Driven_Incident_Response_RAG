@@ -67,7 +67,7 @@ class TopologyManager:
             cur.execute("""
                 SELECT id::text, title, severity, status, source
                 FROM incidents
-                WHERE status IN ('open', 'investigating', 'mitigating')
+                WHERE status IN ('open', 'investigating', 'mitigating', 'escalated')
                 ORDER BY created_at DESC;
             """)
             rows = cur.fetchall()

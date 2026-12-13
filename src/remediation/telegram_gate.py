@@ -118,14 +118,86 @@ class TelegramApprovalGate:
             resp = requests.post(endpoint, json=payload, timeout=15)
             resp_json = resp.json()
             if resp.status_code == 200:
+                msg_id = resp_json.get("result", {}).get("message_id")
+                if msg_id:
+                    try:
+                        conn = self.get_connection()
+                        cur = conn.cursor()
+                        cur.execute(
+                            """
+                            UPDATE actions
+                            SET metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb
+                            WHERE id = %s;
+                            """,
+                            (json.dumps({"telegram_message_id": msg_id, "telegram_chat_id": str(recipient_chat)}), action_id),
+                        )
+                        conn.commit()
+                        cur.close()
+                        conn.close()
+                    except Exception:
+                        pass
                 print(f"[OK] Telegram approval request sent to chat {recipient_chat} (Action ID: {action_id}).")
-                return {"sent": True, "message_id": resp_json.get("result", {}).get("message_id")}
+                return {"sent": True, "message_id": msg_id}
             else:
                 print(f"[!] Telegram API error: {resp_json}")
                 return {"sent": False, "error": resp_json}
         except Exception as e:
             print(f"[ERROR] Failed to send Telegram message: {e}")
             return {"sent": False, "error": str(e)}
+
+    def sync_telegram_message_after_external_decision(
+        self,
+        action_id: str,
+        is_approved: bool,
+        operator_label: str = "Email Operator",
+    ):
+        """Update the original Telegram inline card and strip buttons after an Email decision."""
+        if not self.api_url:
+            return
+        try:
+            conn = self.get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT a.command, a.metadata, i.title
+                FROM actions a
+                JOIN incidents i ON a.incident_id = i.id
+                WHERE a.id = %s;
+                """,
+                (action_id,),
+            )
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if not row or not isinstance(row[1], dict):
+                return
+            msg_id = row[1].get("telegram_message_id")
+            chat_id = row[1].get("telegram_chat_id") or self.chat_id
+            if not msg_id or not chat_id:
+                return
+            icon = "✅" if is_approved else "❌"
+            decision_word = "APPROVED" if is_approved else "REJECTED"
+            status_note = "" if is_approved else "\n<b>Action:</b> Execution aborted; escalated to manual SRE review."
+            update_text = (
+                f"{icon} <b>REMEDIATION {decision_word}</b>\n\n"
+                f"<b>Incident:</b> {row[2]}\n"
+                f"<b>Command:</b> <code>{row[0]}</code>\n"
+                f"<b>Decision:</b> {decision_word.capitalize()} via {operator_label}{status_note}\n"
+                f"<b>Timestamp:</b> {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}"
+            )
+            requests.post(
+                f"{self.api_url}/editMessageText",
+                json={
+                    "chat_id": chat_id,
+                    "message_id": msg_id,
+                    "text": update_text,
+                    "parse_mode": "HTML",
+                    "reply_markup": json.dumps({"inline_keyboard": []}),
+                },
+                timeout=5,
+            )
+        except Exception as e:
+            print(f"[!] Could not sync Telegram message after external decision: {e}")
 
     def handle_callback(
         self,
@@ -188,6 +260,17 @@ class TelegramApprovalGate:
             (new_status, operator, action_id),
         )
 
+        # If rejected, mark incident & alerts escalated (never approved or resolved)
+        if not is_approved:
+            cur.execute(
+                "UPDATE incidents SET status = 'escalated', updated_at = CURRENT_TIMESTAMP WHERE id = %s;",
+                (incident_id,),
+            )
+            cur.execute(
+                "UPDATE alerts SET status = 'escalated' WHERE incident_id = %s;",
+                (incident_id,),
+            )
+
         # Append to timeline
         cur.execute(
             """
@@ -210,11 +293,12 @@ class TelegramApprovalGate:
         # Update original Telegram message and REMOVE the inline keyboard
         if self.api_url and message_id and (chat_id or self.chat_id):
             icon = "✅" if is_approved else "❌"
+            status_note = "" if is_approved else "\n<b>Action:</b> Execution aborted; escalated to manual SRE review."
             update_text = (
                 f"{icon} <b>REMEDIATION {new_status.upper()}</b>\n\n"
                 f"<b>Incident:</b> {incident_title}\n"
                 f"<b>Command:</b> <code>{command}</code>\n"
-                f"<b>Decision:</b> {new_status.capitalize()} by @{user_name}\n"
+                f"<b>Decision:</b> {new_status.capitalize()} by @{user_name}{status_note}\n"
                 f"<b>Timestamp:</b> {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}"
             )
             try:
@@ -233,6 +317,36 @@ class TelegramApprovalGate:
                 print(f"[!] Could not update Telegram message: {e}")
 
         return True, f"Action {action_id} successfully marked as {new_status}", action_id
+
+    def get_action_context(self, action_id: str) -> Optional[Dict[str, Any]]:
+        """Fetch action + parent incident context for WS broadcasts and notifications."""
+        conn = self.get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT a.id::text, a.incident_id::text, a.command, a.command_type,
+                   a.approval_status, a.approved_by, i.title, i.severity
+            FROM actions a
+            JOIN incidents i ON a.incident_id = i.id
+            WHERE a.id = %s;
+            """,
+            (action_id,),
+        )
+        row = cur.fetchone()
+        cur.close()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "action_id": row[0],
+            "incident_id": row[1],
+            "command": row[2],
+            "command_type": row[3],
+            "approval_status": row[4],
+            "approved_by": row[5],
+            "title": row[6],
+            "severity": row[7],
+        }
 
     def expire_approval_request(
         self,

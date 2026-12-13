@@ -79,7 +79,18 @@ class ChaosLabController:
         return {
             "success": True,
             "incident_id": triage_result.incident_id,
+            "title": triage_result.title,
+            "severity": triage_result.severity,
+            "service": service_target,
+            "instance": instance_id,
             "scenario": scenario["name"],
             "status": "TRIAGING",
+            "matched_runbook_title": triage_result.matched_runbook_title,
+            "matched_runbook_file": triage_result.matched_runbook_file,
+            "similarity_score": triage_result.similarity_score,
+            "root_cause_hypothesis": triage_result.root_cause_hypothesis,
+            "diagnostic_summary": triage_result.diagnostic_summary,
+            "recommended_safe_command": triage_result.recommended_safe_command,
+            "recommended_destructive_command": triage_result.recommended_destructive_command,
             "spawned_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }

@@ -44,11 +44,20 @@ class TelegramPollingBot:
     def flush_stale_updates(self):
         """Acknowledge all pending historical updates on startup so they don't replay."""
         try:
-            resp = requests.get(f"{self.api_url}/getUpdates?offset=-1", timeout=5).json()
+            allowed = json.dumps(["callback_query", "message"])
+            resp = requests.get(
+                f"{self.api_url}/getUpdates",
+                params={"offset": -1, "allowed_updates": allowed},
+                timeout=5,
+            ).json()
             if resp.get("ok") and resp.get("result"):
                 latest_id = resp["result"][-1]["update_id"]
                 self.offset = latest_id + 1
-                requests.get(f"{self.api_url}/getUpdates?offset={self.offset}", timeout=5)
+                requests.get(
+                    f"{self.api_url}/getUpdates",
+                    params={"offset": self.offset, "allowed_updates": allowed},
+                    timeout=5,
+                )
                 print(f"[OK] Flushed stale Telegram updates up to offset {self.offset}.", flush=True)
         except Exception as e:
             print(f"[!] Warning during update flush: {e}", flush=True)
@@ -64,21 +73,38 @@ class TelegramPollingBot:
             return
         
         print(f"[OK] Authenticated as @{me_resp['result']['username']} (ID: {me_resp['result']['id']})", flush=True)
+        try:
+            requests.post(f"{self.api_url}/deleteWebhook", json={"drop_pending_updates": False}, timeout=5)
+        except Exception:
+            pass
         self.flush_stale_updates()
         print("[*] Ready to process approval buttons in real-time. (Press CTRL+C to stop)\n", flush=True)
 
         session = requests.Session()
+        allowed_updates_param = json.dumps(["callback_query", "message"])
 
         while True:
             try:
-                updates_url = f"{self.api_url}/getUpdates?offset={self.offset}&timeout={timeout}"
-                resp = session.get(updates_url, timeout=timeout + 3)
+                resp = session.get(
+                    f"{self.api_url}/getUpdates",
+                    params={
+                        "offset": self.offset,
+                        "timeout": timeout,
+                        "allowed_updates": allowed_updates_param,
+                    },
+                    timeout=timeout + 3,
+                )
                 data = resp.json()
 
                 if data.get("ok"):
                     for update in data.get("result", []):
                         self.offset = update["update_id"] + 1
                         self.process_update(update, session)
+                else:
+                    err_code = data.get("error_code")
+                    err_desc = data.get("description", "Unknown Telegram API error")
+                    print(f"[!] Telegram getUpdates error ({err_code}): {err_desc}", flush=True)
+                    time.sleep(2)
 
                 if single_pass:
                     break
@@ -150,30 +176,22 @@ class TelegramPollingBot:
             if acted_id:
                 self._processed_actions[acted_id] = "approved" if decision == "approve" else "rejected"
 
+            action_ctx = self.gate.get_action_context(acted_id) if acted_id else None
+            incident_id = action_ctx.get("incident_id") if action_ctx else None
+
             # 3. If approved, broadcast executing state immediately, execute command, and dispatch execution receipt!
             if success and acted_id and decision == "approve":
                 try:
                     from src.triage.events_ws import ws_manager
-                    import asyncio
-                    try:
-                        loop = asyncio.get_running_loop()
-                        loop.create_task(ws_manager.broadcast({
-                            "event_type": "REMEDIATION_EXECUTING",
-                            "type": "REMEDIATION_EXECUTING",
-                            "action_id": acted_id,
-                            "step_index": 4,
-                            "stage": "EXECUTE",
-                            "user_name": user_name,
-                        }))
-                    except RuntimeError:
-                        asyncio.run(ws_manager.broadcast({
-                            "event_type": "REMEDIATION_EXECUTING",
-                            "type": "REMEDIATION_EXECUTING",
-                            "action_id": acted_id,
-                            "step_index": 4,
-                            "stage": "EXECUTE",
-                            "user_name": user_name,
-                        }))
+                    ws_manager.broadcast_sync({
+                        "event_type": "REMEDIATION_EXECUTING",
+                        "type": "REMEDIATION_EXECUTING",
+                        "incident_id": incident_id,
+                        "action_id": acted_id,
+                        "step_index": 4,
+                        "stage": "EXECUTE",
+                        "user_name": user_name,
+                    })
                 except Exception as e:
                     print(f"[!] WebSocket broadcast notice: {e}")
 
@@ -183,29 +201,33 @@ class TelegramPollingBot:
                 print(f"[OK] Execution Finished: Code={receipt.exit_code}, Duration={receipt.duration_ms}ms", flush=True)
                 print(f"     Output: {safe_stdout}", flush=True)
 
-            # 4. If rejected, broadcast rejection state to frontend & log escalation
+            # 4. If rejected, broadcast rejection state to frontend & dispatch escalation email
             elif success and acted_id and decision == "reject":
                 print(f"[!] Remediation Action {acted_id} was REJECTED by @{user_name}.", flush=True)
                 try:
                     from src.triage.events_ws import ws_manager
-                    import asyncio
-                    try:
-                        loop = asyncio.get_running_loop()
-                        loop.create_task(ws_manager.broadcast({
-                            "type": "INCIDENT_REJECTED",
-                            "action_id": acted_id,
-                            "user_name": user_name,
-                            "status": "rejected",
-                        }))
-                    except RuntimeError:
-                        asyncio.run(ws_manager.broadcast({
-                            "type": "INCIDENT_REJECTED",
-                            "action_id": acted_id,
-                            "user_name": user_name,
-                            "status": "rejected",
-                        }))
-                except Exception:
-                    pass
+                    ws_manager.broadcast_sync({
+                        "event_type": "INCIDENT_REJECTED",
+                        "type": "INCIDENT_REJECTED",
+                        "incident_id": incident_id,
+                        "action_id": acted_id,
+                        "command": action_ctx.get("command") if action_ctx else None,
+                        "user_name": user_name,
+                        "status": "rejected",
+                    })
+                except Exception as e:
+                    print(f"[!] WebSocket rejection broadcast notice: {e}")
+
+                try:
+                    from src.verification.email_notifier import EmailNotifier
+                    EmailNotifier().send_escalation_alert(
+                        incident_id=incident_id or acted_id,
+                        title=(action_ctx or {}).get("title") or "Remediation Rejected",
+                        reason=f"Operator @{user_name} rejected proposed remediation in Telegram.",
+                        failure_details=f"Aborted command: {(action_ctx or {}).get('command') or 'N/A'}. Incident escalated for manual intervention.",
+                    )
+                except Exception as email_err:
+                    print(f"[!] Rejection escalation email notice: {email_err}")
 
         # 2. Handle standard chat messages
         elif "message" in update:
