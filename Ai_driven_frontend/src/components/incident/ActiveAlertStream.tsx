@@ -21,18 +21,20 @@ export interface TelemetryAlertItem {
   service: string;
   metric: string;
   timeAgo: string;
-  status: 'ACTIVE' | 'FIRING' | 'RESOLVING' | 'INVESTIGATING' | 'RESOLVED' | 'CLOSED';
+  status: 'ACTIVE' | 'FIRING' | 'RESOLVING' | 'INVESTIGATING' | 'RESOLVED' | 'CLOSED' | 'ESCALATED' | 'REJECTED';
   source?: string;
 }
 
 interface ActiveAlertStreamProps {
   currentExperimentId: string;
+  refreshTrigger?: number;
   onSelectAlert: (experimentId: string, incidentId?: string, alertStatus?: string) => void;
   onOpenDossier?: () => void;
 }
 
 export const ActiveAlertStream: React.FC<ActiveAlertStreamProps> = ({
   currentExperimentId,
+  refreshTrigger = 0,
   onSelectAlert,
   onOpenDossier,
 }) => {
@@ -77,7 +79,7 @@ export const ActiveAlertStream: React.FC<ActiveAlertStreamProps> = ({
     fetchDynamicAlerts();
     const interval = setInterval(fetchDynamicAlerts, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [refreshTrigger]);
 
   const getSeverityBadge = (severity: IncidentSeverity) => {
     switch (severity) {
@@ -129,6 +131,13 @@ export const ActiveAlertStream: React.FC<ActiveAlertStreamProps> = ({
       return (
         <span className="px-1.5 py-0.5 rounded text-[8px] font-mono font-bold bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-700 flex-shrink-0">
           CLOSED
+        </span>
+      );
+    }
+    if (s === 'ESCALATED' || s === 'REJECTED') {
+      return (
+        <span className="px-1.5 py-0.5 rounded text-[8px] font-mono font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800/50 flex-shrink-0">
+          ESCALATED
         </span>
       );
     }

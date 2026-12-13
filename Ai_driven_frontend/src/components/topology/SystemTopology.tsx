@@ -50,10 +50,17 @@ export const SystemTopology: React.FC<SystemTopologyProps> = ({
     !activeIncident ||
     activeIncident.status === 'RESOLVED' ||
     activeIncident.status === 'CLOSED' ||
+    activeIncident.status === 'NOMINAL' ||
     activeIncident.incidentId === 'nominal' ||
     activeIncident.incidentId === 'INC-NOMINAL-000';
 
-  const incidentService = !isNominal ? activeIncident?.impactedService || 'checkout-service' : null;
+  const isRejected =
+    !isNominal &&
+    (activeIncident?.status === 'REJECTED' ||
+      activeIncident?.status === 'ESCALATED' ||
+      activeIncident?.approvalStatus === 'rejected');
+
+  const incidentService = !isNominal ? activeIncident?.service || 'checkout-service' : null;
   const stepIdx = isNominal ? 5 : (activeIncident?.currentStepIndex ?? currentStep ?? 0);
 
   // Determine dynamic node lifecycle states (n8n-style progression)
@@ -269,13 +276,15 @@ export const SystemTopology: React.FC<SystemTopologyProps> = ({
       iconType: 'telegram',
       status: isAllResolved
         ? 'NOMINAL'
+        : isRejected
+        ? 'CRITICAL'
         : isTelegramDone
         ? 'SUCCESS'
         : isTelegramActive
         ? 'ACTIVE'
         : 'NOMINAL',
       latency: 45,
-      protocol: 'MTProto / Webhook',
+      protocol: 'MTProto / SMTP Email',
       throughput: '@AuroraSREBot',
       baseResource: 'Instant Push',
       baseUptime: '100.0%',
@@ -283,12 +292,14 @@ export const SystemTopology: React.FC<SystemTopologyProps> = ({
       namespace: 'channels',
       subTag: isAllResolved
         ? '@AuroraSREBot Ready'
+        : isRejected
+        ? 'Rejected · Escalated'
         : isTelegramDone
         ? 'Push Delivered (@AuroraSREBot)'
         : isTelegramActive
-        ? 'Dispatching 2FA Alert...'
+        ? 'Awaiting 2FA Click...'
         : '@AuroraSREBot Ready',
-      isCompleted: isTelegramDone || isAllResolved,
+      isCompleted: !isRejected && (isTelegramDone || isAllResolved),
       leftPercent: '75.5%',
       topPx: 142,
       widthPercent: '22.5%',

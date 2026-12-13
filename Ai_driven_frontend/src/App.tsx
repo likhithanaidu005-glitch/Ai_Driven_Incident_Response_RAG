@@ -29,6 +29,7 @@ export default function App() {
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isBackendConnected, setIsBackendConnected] = useState<boolean>(false);
+  const [alertRefreshKey, setAlertRefreshKey] = useState<number>(0);
   
   // Theme state with localStorage persistence
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -41,7 +42,7 @@ export default function App() {
   const [isSidebarExpanded, setIsSidebarExpanded] = useState<boolean>(false);
 
   // Helper to fetch full incident triage & pipeline from backend and hydrate without mock flash
-  const hydrateIncidentFromBackend = useCallback(async (incidentId: string, fallbackExp?: ChaosExperiment) => {
+  const hydrateIncidentFromBackend = useCallback(async (incidentId: string, fallbackExp?: ChaosExperiment, emailDispatched?: boolean) => {
     setIsLoadingIncident(true);
     try {
       const [triageRes, pipelineRes, postMortemRes] = await Promise.allSettled([
@@ -55,12 +56,12 @@ export default function App() {
       const postMortem = postMortemRes.status === 'fulfilled' ? postMortemRes.value : null;
 
       const fallback = fallbackExp || chaosExperiments[0];
-      const service = triage?.service || fallback.service;
-      const severity = triage?.severity || fallback.severity;
+      const service = triage?.service || postMortem?.impact?.service || fallback.service;
+      const severity = triage?.severity || (postMortem?.impact?.severity as any) || fallback.severity;
 
       // Normalize confidence score (prevent 9680% double-scaling bug)
-      const rawConf = (triage as any)?.confidence_score ?? (triage as any)?.confidence ?? fallback.confidence;
-      let parsedConf = typeof rawConf === 'number' ? rawConf : parseFloat(rawConf) || 96.8;
+      const rawConf = triage?.confidence_score ?? fallback.confidence;
+      let parsedConf = typeof rawConf === 'number' ? rawConf : parseFloat(String(rawConf)) || 96.8;
       if (parsedConf > 100) {
         parsedConf = parsedConf > 1000 ? parsedConf / 100 : parsedConf / 10;
       } else if (parsedConf <= 1 && parsedConf > 0) {
@@ -69,27 +70,21 @@ export default function App() {
       const confidence = Math.min(100, Math.max(0, Math.round(parsedConf * 10) / 10));
 
       // MTTR Duration calculation with solid fallback
-      const duration = (triage as any)?.execution_time_seconds
-        ? `${(triage as any).execution_time_seconds}s`
-        : (triage as any)?.duration
-        ? `${(triage as any).duration}`
-        : postMortem?.impact?.duration || (fallback?.duration || '1.4s');
+      const duration = triage?.execution_time_seconds
+        ? `${triage.execution_time_seconds}s`
+        : postMortem?.impact?.duration || '1.4s';
 
-      const currentStepIdx = pipeline?.current_step_index ?? 3;
+      const currentStepIdx = Math.min(5, Math.max(0, (pipeline?.current_step_index ?? 4) - 1));
       const defaultStepNames = ['Telemetry Ingest', 'Vector Runbook', 'Root Diagnostics', 'Safety Guardrail', 'Rolling Remediation', 'Health Verification'];
-      
+
       const steps = (pipeline?.steps && pipeline.steps.length > 0)
-        ? pipeline.steps.map((s, idx) => {
-            const isPast = idx < currentStepIdx;
-            const isCurrent = idx === currentStepIdx;
-            return {
-              id: s.step_number || idx + 1,
-              label: s.name || defaultStepNames[idx] || `Step ${idx + 1}`,
-              sublabel: isPast ? 'Verified' : isCurrent ? (currentStepIdx === 4 ? 'Executing' : 'In Progress') : 'Pending',
-              time: s.executed_at ? new Date(s.executed_at).toLocaleTimeString() : (isPast ? 'Verified' : isCurrent ? 'Live' : 'Pending'),
-              status: (isPast ? 'completed' : isCurrent ? 'active' : 'pending') as 'completed' | 'active' | 'pending',
-            };
-          })
+        ? pipeline.steps.map((s, idx) => ({
+            id: s.id || idx + 1,
+            label: s.label || defaultStepNames[idx] || `Step ${idx + 1}`,
+            sublabel: s.sublabel || s.timestamp || (s.status === 'completed' ? 'Verified' : s.status === 'active' ? 'Live' : 'Pending'),
+            time: s.timestamp || s.time || 'Pending',
+            status: s.status,
+          }))
         : defaultStepNames.map((name, idx) => {
             const isPast = idx < currentStepIdx;
             const isCurrent = idx === currentStepIdx;
@@ -103,7 +98,7 @@ export default function App() {
           });
 
       // Clean concise headline (avoid giant duplicate paragraph in title)
-      const rawCause = triage?.root_cause || (triage as any)?.title || fallback.rootCause || fallback.title;
+      const rawCause = triage?.title || triage?.root_cause || fallback.title;
       let cleanHeadline = fallback.title;
       if (rawCause) {
         const firstSentence = rawCause.split(/[.\n—–]/)[0].trim();
@@ -112,44 +107,63 @@ export default function App() {
         }
       }
 
+      const approvalStatus = triage?.approval_status || pipeline?.approval_status || 'pending';
+      const rawStatus = (triage?.status || 'OPEN').toUpperCase();
+      const isRejected = approvalStatus === 'rejected' || rawStatus === 'ESCALATED';
+      const normalizedStatus: ActiveIncidentState['status'] = isRejected
+        ? 'REJECTED'
+        : rawStatus === 'RESOLVED'
+        ? 'CLOSED'
+        : (rawStatus as ActiveIncidentState['status']);
+
+      const classification = (triage?.guardrail?.action_classification || pipeline?.category || fallback.category).toUpperCase();
+      const category: 'SAFE' | 'DESTRUCTIVE' = classification === 'SAFE' ? 'SAFE' : 'DESTRUCTIVE';
+      const sopMatched = triage?.sop_matched || triage?.sop_runbook?.title || triage?.sop_runbook?.id || fallback.sop;
+      const blastRadius = triage?.blast_radius || triage?.guardrail?.blast_radius || fallback.blastRadius;
+      const proposedCommand = pipeline?.proposed_command || triage?.remediation_command || fallback.command;
+      const riskLevel = (triage?.risk_level || triage?.guardrail?.risk_level || pipeline?.risk_level || fallback.riskLevel) as 'LOW' | 'MEDIUM' | 'HIGH';
+
       const updatedIncident: ActiveIncidentState = {
         incidentId,
         title: `${service.toUpperCase()} — ${cleanHeadline}`,
         service,
         severity,
-        status: (triage?.status as any) || 'OPEN',
+        status: normalizedStatus,
+        approvalStatus,
+        approvedBy: triage?.approved_by || pipeline?.approved_by || null,
+        emailDispatched: emailDispatched ?? true,
         timeAgo: 'Just now',
         description: triage?.root_cause || fallback.description,
         confidence,
-        sopMatched: triage?.sop_matched || fallback.sop,
+        sopMatched,
         duration,
-        blastRadius: triage?.blast_radius || fallback.blastRadius,
+        blastRadius,
         currentStepIndex: currentStepIdx,
         steps,
         currentStepName: pipeline?.current_step_name || 'Autonomous SRE Remediation Execution',
-        currentStepDescription: pipeline?.current_step_description || 'Executing deterministic zero-blast-radius command in cluster environment...',
-        proposedCommand: triage?.remediation_command || fallback.command,
-        riskLevel: triage?.risk_level || fallback.riskLevel,
-        category: (triage?.guardrail_status === 'PASSED' || fallback.category === 'SAFE') ? 'SAFE' : 'DESTRUCTIVE',
+        currentStepDescription: pipeline?.current_step_description || 'Evaluating remediation plan against zero-blast-radius policy...',
+        proposedCommand,
+        riskLevel,
+        category,
         nextStepLabel: pipeline?.next_step_label || fallback.nextStep,
-        nextStepStatus: pipeline?.next_step_status || 'Automated Authorization Granted',
+        nextStepStatus: pipeline?.next_step_status || (category === 'SAFE' ? 'Automated Authorization Granted' : 'Pending Operator Approval'),
         rootCause: triage?.root_cause || fallback.rootCause,
-        recommendedAction: triage?.sop_matched ? `Execute SOP ${triage.sop_matched}` : fallback.recommendedAction,
-        evidenceSources: fallback.evidenceSources,
-        terminalOutput: triage?.remediation_output || fallback.terminalOutput,
-        timeline: fallback.timeline,
+        recommendedAction: sopMatched ? `Execute ${sopMatched}` : fallback.recommendedAction,
+        evidenceSources: (triage?.evidence_sources && triage.evidence_sources.length > 0) ? triage.evidence_sources.join(', ') : fallback.evidenceSources,
+        terminalOutput: postMortem?.terminal_output || triage?.remediation_output || fallback.terminalOutput,
+        timeline: (postMortem?.timeline && postMortem.timeline.length > 0) ? postMortem.timeline : fallback.timeline,
         postMortem: postMortem ? {
           executiveSummary: postMortem.executive_summary || fallback.postMortem.executiveSummary,
           impact: {
             service,
             severity,
-            duration: postMortem.timeline?.detection_to_resolution_seconds ? `${postMortem.timeline.detection_to_resolution_seconds}s` : duration,
+            duration: postMortem.impact?.duration || duration,
             usersAffected: postMortem.impact?.users_affected || fallback.postMortem.impact.usersAffected,
             availabilityImpact: postMortem.impact?.availability_impact || fallback.postMortem.impact.availabilityImpact,
           },
           rootCauseAnalysis: postMortem.root_cause_analysis || fallback.postMortem.rootCauseAnalysis,
           preventativeMeasures: postMortem.preventative_measures || fallback.postMortem.preventativeMeasures,
-          actionItems: postMortem.action_items || fallback.postMortem.actionItems,
+          actionItems: postMortem.action_items || postMortem.actionItems || fallback.postMortem.actionItems,
         } : fallback.postMortem,
       };
 
@@ -157,6 +171,7 @@ export default function App() {
       // Refresh system overview and metrics
       ApiService.getSystemOverview().then(setSystemOverview).catch(() => {});
       ApiService.getSLOMetrics(currentRange).then(setSloMetrics).catch(() => {});
+      ApiService.getTopologyMesh().then(setTopologyData).catch(() => {});
     } catch (err) {
       console.debug('Failed to hydrate live incident:', err);
     } finally {
@@ -210,8 +225,9 @@ export default function App() {
               (e) => e.service === service || (service === 'checkout-service' && e.type === 'oom')
             ) || chaosExperiments[0];
 
+            setAlertRefreshKey((k) => k + 1);
             if (incId) {
-              hydrateIncidentFromBackend(incId, matchedExp);
+              hydrateIncidentFromBackend(incId, matchedExp, payload.email_dispatched);
             }
           } else if (data.event_type === 'REMEDIATION_EXECUTING' || data.type === 'REMEDIATION_EXECUTING') {
             setActiveIncident((prev) => {
@@ -222,6 +238,9 @@ export default function App() {
               });
               return {
                 ...prev,
+                status: 'MITIGATING',
+                approvalStatus: 'approved',
+                approvedBy: data.user_name ? `@${data.user_name}` : prev.approvedBy,
                 currentStepIndex: 4,
                 steps,
                 currentStepName: 'Executing Remediation in Host Process',
@@ -230,6 +249,30 @@ export default function App() {
                 nextStepStatus: 'Executing in Host Shell...',
               };
             });
+          } else if (data.event_type === 'INCIDENT_REJECTED' || data.type === 'INCIDENT_REJECTED') {
+            setActiveIncident((prev) => {
+              const steps = prev.steps.map((s, idx) => {
+                if (idx < 3) return { ...s, status: 'completed' as const };
+                if (idx === 3) return { ...s, status: 'active' as const, sublabel: 'Rejected' };
+                return { ...s, status: 'pending' as const, sublabel: 'Aborted' };
+              });
+              return {
+                ...prev,
+                incidentId: data.incident_id || prev.incidentId,
+                status: 'REJECTED',
+                approvalStatus: 'rejected',
+                approvedBy: data.user_name ? `@${data.user_name}` : 'Operator',
+                currentStepIndex: 3,
+                steps,
+                currentStepName: 'Operator Rejected Remediation — Execution Aborted',
+                currentStepDescription: `Proposed command was REJECTED${data.user_name ? ` by @${data.user_name}` : ''} in Telegram. Command did NOT execute; incident escalated for manual review.`,
+                nextStepLabel: 'Manual SRE Escalation Required',
+                nextStepStatus: 'Rejected by Operator — Execution Aborted',
+              };
+            });
+            setAlertRefreshKey((k) => k + 1);
+            ApiService.getSystemOverview().then(setSystemOverview).catch(() => {});
+            ApiService.getTopologyMesh().then(setTopologyData).catch(() => {});
           } else if (data.event_type === 'INCIDENT_RESOLVED' || data.type === 'INCIDENT_RESOLVED') {
             setActiveIncident((prev) => {
               const steps = prev.steps.map((s) => ({
@@ -237,14 +280,20 @@ export default function App() {
                 status: 'completed' as const,
                 sublabel: 'Verified',
               }));
+              const formattedTerm = data.stdout
+                ? `$ ${data.command || prev.proposedCommand}\n${data.stdout}`
+                : prev.terminalOutput;
               return {
                 ...prev,
                 incidentId: data.incident_id || prev.incidentId || 'INC-NOMINAL-000',
-                title: `Resolved: ${prev.title}`,
+                title: prev.title.startsWith('Resolved:') ? prev.title : `Resolved: ${prev.title}`,
                 status: 'CLOSED',
+                approvalStatus: 'approved',
+                approvedBy: data.approved_by || prev.approvedBy,
                 timeAgo: 'Just now',
                 currentStepIndex: 5,
                 steps,
+                terminalOutput: formattedTerm,
                 currentStepName: 'Remediation Verified & Cluster Restored',
                 currentStepDescription: 'Remediation command succeeded (Exit Code 0). All cluster health probes verified healthy.',
                 nextStepLabel: 'Incident Closed & Resolved',
@@ -252,9 +301,11 @@ export default function App() {
               };
             });
             setCurrentExperimentId('nominal');
-            // Refresh system overview and metrics upon resolution
+            setAlertRefreshKey((k) => k + 1);
+            // Refresh system overview, topology, and metrics upon resolution
             ApiService.getSystemOverview().then(setSystemOverview).catch(() => {});
             ApiService.getSLOMetrics(currentRange).then(setSloMetrics).catch(() => {});
+            ApiService.getTopologyMesh().then(setTopologyData).catch(() => {});
           }
         }
       },
@@ -289,8 +340,9 @@ export default function App() {
 
     try {
       const res = await ApiService.injectChaos(exp.id, exp.service);
+      setAlertRefreshKey((k) => k + 1);
       if (res && res.incident_id) {
-        await hydrateIncidentFromBackend(res.incident_id, exp);
+        await hydrateIncidentFromBackend(res.incident_id, exp, Boolean((res as any).email_dispatched));
       } else {
         // Fallback hydration if backend returned non-standard payload
         await hydrateIncidentFromBackend(exp.id.replace('exp-', 'INC-2026-0824-'), exp);
@@ -343,6 +395,7 @@ export default function App() {
     } catch (e) {
       console.debug('Reset nominal API notice:', e);
     }
+    setAlertRefreshKey((k) => k + 1);
     ApiService.getSystemOverview().then(setSystemOverview).catch(() => {});
     ApiService.getSLOMetrics(currentRange).then(setSloMetrics).catch(() => {});
     ApiService.getTopologyMesh().then(setTopologyData).catch(() => {});
@@ -426,6 +479,7 @@ export default function App() {
               <div className="flex flex-col h-full">
                 <ActiveAlertStream
                   currentExperimentId={currentExperimentId}
+                  refreshTrigger={alertRefreshKey}
                   onSelectAlert={handleSelectAlertById}
                   onOpenDossier={() => setIsDrawerOpen(true)}
                 />

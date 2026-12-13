@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ShieldCheck, Copy, CheckCheck, Loader2, Radio, Sparkles, Send } from 'lucide-react';
+import { Check, ShieldCheck, Copy, CheckCheck, Loader2, Radio, Sparkles, Send, XCircle, Mail } from 'lucide-react';
 import { ActiveIncidentState } from '../../types';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -32,12 +32,24 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
     activeIncident.title.includes('Operational') ||
     activeIncident.title.includes('0 Errors');
 
+  const isRejected =
+    !isClosed &&
+    (activeIncident.status === 'REJECTED' ||
+      activeIncident.status === 'ESCALATED' ||
+      activeIncident.approvalStatus === 'rejected');
+
   // 6 deterministic pipeline stage labels
   const stepShortLabels = ['Ingest', 'Vector', 'Triage', 'Guardrail', 'Execute', 'Verify'];
 
   const currentStepIdx = isClosed ? 5 : (activeIncident.currentStepIndex ?? 3);
-  const isExecuting = !isClosed && currentStepIdx === 4;
-  const isAwaitingApproval = !isClosed && (currentStepIdx === 3 || activeIncident.nextStepStatus?.toLowerCase().includes('approval'));
+  const isExecuting = !isClosed && !isRejected && currentStepIdx === 4;
+  const isAwaitingApproval =
+    !isClosed &&
+    !isRejected &&
+    !isExecuting &&
+    (activeIncident.approvalStatus === 'pending' ||
+      currentStepIdx === 3 ||
+      activeIncident.nextStepStatus?.toLowerCase().includes('approval'));
 
   // Calculate dynamic progress percentage:
   const getProgressPercentage = () => {
@@ -47,6 +59,11 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
 
   const getStepSublabel = (idx: number, step?: any) => {
     if (isClosed) return idx === 5 ? '100% Healthy' : 'Verified';
+    if (isRejected) {
+      if (idx === 3) return 'Rejected';
+      if (idx > 3) return 'Aborted';
+      return step?.time || 'Verified';
+    }
     if (idx < currentStepIdx) return step?.time || 'Verified';
     if (idx === currentStepIdx) {
       if (idx === 4) return 'Executing';
@@ -81,6 +98,11 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
         <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
           {isLoading ? (
             <div className="w-24 h-4 rounded-full skeleton-shimmer" />
+          ) : isRejected ? (
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/40 text-[10px] font-semibold text-rose-700 dark:text-rose-400">
+              <XCircle className="w-3 h-3 text-rose-600 dark:text-rose-400" />
+              Rejected &amp; Aborted
+            </span>
           ) : isExecuting ? (
             <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/40 text-[10px] font-semibold text-amber-700 dark:text-amber-400 animate-pulse">
               <Loader2 className="w-3 h-3 text-amber-600 dark:text-amber-400 animate-spin" />
@@ -279,18 +301,34 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
                 </div>
               </div>
 
-              {/* Telegram 2FA Notice if awaiting operator approval */}
-              {isAwaitingApproval && (
+              {/* Telegram 2FA / Email / Rejection Notice */}
+              {isRejected ? (
+                <div className="flex items-center gap-2 px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/50 rounded-lg text-[10px] text-rose-800 dark:text-rose-300">
+                  <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                  <span className="flex-1 truncate">
+                    Rejected in Telegram{activeIncident.approvedBy ? ` by ${activeIncident.approvedBy}` : ''} — Command was NOT executed
+                  </span>
+                  <span className="px-1.5 py-0.2 rounded bg-rose-200 dark:bg-rose-800 text-rose-900 dark:text-rose-100 font-mono text-[9px] font-bold flex-shrink-0">
+                    ABORTED
+                  </span>
+                </div>
+              ) : isAwaitingApproval ? (
                 <div className="flex items-center gap-2 px-2.5 py-1.5 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/50 rounded-lg text-[10px] text-sky-800 dark:text-sky-300">
                   <Send className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 flex-shrink-0" />
                   <span className="flex-1 truncate">
-                    Telegram 2FA Authorization Armed: <strong>@AuroraSREBot</strong> (Awaiting Operator Click)
+                    Telegram 2FA &amp; Email Armed: Awaiting [Approve] / [Reject] click
                   </span>
+                  {activeIncident.emailDispatched && (
+                    <span className="flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-mono text-[9px] font-bold flex-shrink-0">
+                      <Mail className="w-2.5 h-2.5" />
+                      EMAIL
+                    </span>
+                  )}
                   <span className="px-1.5 py-0.2 rounded bg-sky-200 dark:bg-sky-800 text-sky-900 dark:text-sky-100 font-mono text-[9px] font-bold flex-shrink-0">
                     HITL
                   </span>
                 </div>
-              )}
+              ) : null}
 
               {/* Proposed Command Row */}
               <div>
@@ -317,7 +355,13 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
                     </button>
 
                     <div className="flex items-center pl-1.5 border-l border-slate-200 dark:border-white/[0.08]">
-                      <span className="px-1.5 py-0.5 text-[9px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-400 rounded font-mono">
+                      <span
+                        className={`px-1.5 py-0.5 text-[9px] font-bold rounded font-mono ${
+                          activeIncident.category === 'SAFE'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-400'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
                         {activeIncident.category || 'SAFE'}
                       </span>
                     </div>
@@ -330,7 +374,15 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
                 <span className="text-slate-500 dark:text-zinc-400 truncate max-w-[240px]">
                   Next Phase: <strong className="text-slate-800 dark:text-zinc-200 font-semibold">{activeIncident.nextStepLabel}</strong>
                 </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold font-mono text-[9.5px] flex-shrink-0 ml-2">
+                <span
+                  className={`font-semibold font-mono text-[9.5px] flex-shrink-0 ml-2 ${
+                    isRejected
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : isAwaitingApproval
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
                   {activeIncident.nextStepStatus}
                 </span>
               </div>

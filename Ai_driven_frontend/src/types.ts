@@ -106,7 +106,7 @@ export interface TelemetryAlertItem {
   service: string;
   metric: string;
   timeAgo: string;
-  status: 'ACTIVE' | 'FIRING' | 'RESOLVING' | 'INVESTIGATING' | 'RESOLVED' | 'CLOSED';
+  status: 'ACTIVE' | 'FIRING' | 'RESOLVING' | 'INVESTIGATING' | 'RESOLVED' | 'CLOSED' | 'ESCALATED' | 'REJECTED';
   source?: string;
   created_at?: string;
   createdAt?: string;
@@ -152,8 +152,21 @@ export interface SLOMetricsData {
 
 export interface IncidentTriageData {
   incident_id: string;
+  title?: string;
+  service?: string;
+  severity?: IncidentSeverity;
+  status?: string;
   root_cause: string;
   confidence_score: number;
+  sop_matched?: string;
+  blast_radius?: string;
+  remediation_command?: string;
+  remediation_output?: string;
+  risk_level?: 'LOW' | 'MEDIUM' | 'HIGH';
+  guardrail_status?: string;
+  approval_status?: 'pending' | 'approved' | 'rejected' | 'auto_approved' | 'expired';
+  approved_by?: string | null;
+  execution_time_seconds?: number;
   sop_runbook: {
     id: string;
     title: string;
@@ -162,6 +175,7 @@ export interface IncidentTriageData {
   guardrail: {
     action_classification: string;
     requires_telegram_approval: boolean;
+    approval_status?: string;
     risk_level: 'LOW' | 'MEDIUM' | 'HIGH';
     blast_radius: string;
   };
@@ -184,6 +198,8 @@ export interface IncidentPipelineData {
   proposed_command: string;
   risk_level: 'LOW' | 'HIGH';
   category: 'SAFE' | 'DESTRUCTIVE';
+  approval_status?: 'pending' | 'approved' | 'rejected' | 'auto_approved' | 'expired';
+  approved_by?: string | null;
   next_step_label: string;
   next_step_status: string;
 }
@@ -201,6 +217,7 @@ export interface PostMortemData {
   };
   root_cause_analysis: string;
   terminal_output: string;
+  postmortem_markdown?: string | null;
   timeline: Array<{
     time: string;
     event: string;
@@ -216,7 +233,10 @@ export interface ActiveIncidentState {
   title: string;
   service: string;
   severity: IncidentSeverity;
-  status?: 'OPEN' | 'INVESTIGATING' | 'MITIGATING' | 'RESOLVED' | 'CLOSED' | 'NOMINAL';
+  status?: 'OPEN' | 'INVESTIGATING' | 'MITIGATING' | 'RESOLVED' | 'CLOSED' | 'NOMINAL' | 'ESCALATED' | 'REJECTED';
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'auto_approved' | 'expired';
+  approvedBy?: string | null;
+  emailDispatched?: boolean;
   timeAgo: string;
   description: string;
   confidence: number;
@@ -254,4 +274,14 @@ export interface ActiveIncidentState {
     preventativeMeasures: string[];
     actionItems: string[];
   };
+}
+
+export interface SystemTopologyProps {
+  activeIncident: ActiveIncidentState;
+  topologyData?: TopologyMeshData;
+  selectedService?: string;
+  onSelectService?: (serviceId: string) => void;
+  currentStep?: number;
+  isLoading?: boolean;
+  onInvestigate?: () => void;
 }
