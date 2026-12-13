@@ -100,11 +100,30 @@ class Phase5Coordinator:
                 incident_id=incident_id,
                 verification_details=f"Verification Probe ({probe_type.upper()}) passed: {probe_res.details}",
             )
+            conn_act = self.get_connection()
+            cur_act = conn_act.cursor()
+            cur_act.execute(
+                "SELECT command, stdout, approved_by FROM actions WHERE incident_id = %s ORDER BY created_at DESC LIMIT 1;",
+                (incident_id,),
+            )
+            act_row = cur_act.fetchone()
+            cur_act.close()
+            conn_act.close()
+
+            cmd_output = ""
+            approved_by = "Autonomous SRE Engine"
+            if act_row:
+                cmd_output = f"$ {act_row[0]}\n{act_row[1] or ''}".strip()
+                if act_row[2]:
+                    approved_by = act_row[2]
+
             self.notifier.send_resolution_notification(
                 incident_id=incident_id,
                 title=title,
                 severity=severity,
                 verification_details=probe_res.details,
+                approved_by=approved_by,
+                command_output=cmd_output,
             )
             return {
                 "incident_id": incident_id,
